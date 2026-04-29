@@ -1,0 +1,119 @@
+# 孤立森林-DBSCAN串联异常检测系统配置
+
+# 数据处理配置
+data:
+  # 系统调用序列文件路径
+  input_path: "data/raw/"
+  # 处理后的数据保存路径
+  output_path: "data/processed/"
+  # 序列长度
+  sequence_length: 100
+  # 窗口大小（用于滑动窗口提取特征）
+  window_size: 10
+  # 步长
+  step_size: 5
+
+# 特征提取配置
+features:
+  # 是否启用频率特征
+  frequency: true
+  # 是否启用熵特征
+  entropy: true
+  # 是否启用转移概率特征
+  transition_probability: true
+  # 是否启用时间间隔特征
+  time_interval: true
+  # 归一化方法：minmax, standard
+  normalization: "standard"
+
+# 孤立森林配置
+isolation_forest:
+  # 树的数量
+  n_estimators: 100
+  # 最大样本数
+  max_samples: 256
+  # 污染比例（异常点比例）
+  contamination: 0.05
+  # 最大特征数
+  max_features: 1.0
+  #  Bootstrap采样
+  bootstrap: false
+  # 随机种子
+  random_state: 42
+
+# DBSCAN配置
+dbscan:
+  # 邻域半径
+  eps: 0.5
+  # 核心点所需的最小样本数
+  min_samples: 5
+  # 距离度量
+  metric: "euclidean"
+  # 算法：auto, ball_tree, kd_tree, brute
+  algorithm: "auto"
+  # 叶大小
+  leaf_size: 30
+
+# 自适应阈值配置
+adaptive_threshold:
+  # 是否启用自适应阈值
+  enabled: true
+  # 初始阈值倍数（相对于平均得分的标准差）
+  initial_threshold_multiplier: 2.0
+  # 更新窗口大小
+  update_window_size: 100
+  # 学习率
+  learning_rate: 0.01
+  # 最小阈值
+  min_threshold: 0.1
+  # 最大阈值
+  max_threshold: 0.9
+
+# kNN配置
+knn:
+  # 邻居数量
+  n_neighbors: 5
+  # 距离度量
+  metric: "euclidean"
+  # 算法：auto, ball_tree, kd_tree, brute
+  algorithm: "auto"
+
+# 单类SVM配置
+one_class_svm:
+  # 核函数
+  kernel: "rbf"
+  # 核系数
+  gamma: "scale"
+  # 错误惩罚参数
+  nu: 0.05
+  # 训练数据比例
+  train_size: 0.8
+
+# 评估配置
+evaluation:
+  # 测试数据比例
+  test_size: 0.2
+  # 交叉验证折数
+  cv_folds: 5
+  # 随机种子
+  random_state: 42
+
+# 可视化配置
+visualization:
+  # 是否启用可视化
+  enabled: true
+  # 图表保存路径
+  output_path: "results/visualizations/"
+  # 图表格式
+  format: "png"
+  # DPI
+  dpi: 300
+
+# 日志配置
+logging:
+  # 日志级别
+  level: "INFO"
+  # 日志格式
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  # 日志文件路径
+  file_path: "logs/app.log"
