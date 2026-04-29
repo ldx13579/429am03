@@ -92,8 +92,16 @@ class FeatureExtractor:
         # 计算香农熵
         counter = Counter(syscalls)
         total = len(syscalls)
+        unique_count = len(counter)
         
-        if total == 0 or len(counter) == 0:
+        # 处理边界情况：空序列
+        if total == 0 or unique_count == 0:
+            features['entropy_shannon'] = 0.0
+            features['entropy_normalized'] = 0.0
+            return features
+        
+        # 单独处理计数为1的边界情况（单个系统调用）
+        if unique_count == 1:
             features['entropy_shannon'] = 0.0
             features['entropy_normalized'] = 0.0
             return features
@@ -105,7 +113,7 @@ class FeatureExtractor:
         features['entropy_shannon'] = shannon_entropy
         
         # 归一化熵（最大熵为log2(n)）
-        max_entropy = np.log2(len(counter)) if len(counter) > 1 else 1.0
+        max_entropy = np.log2(unique_count)
         features['entropy_normalized'] = shannon_entropy / max_entropy if max_entropy > 0 else 0.0
         
         # 滑动窗口熵变化
@@ -113,11 +121,24 @@ class FeatureExtractor:
             window_entropies = []
             window_size = min(10, len(syscalls) // 3)
             
-            for i in range(0, len(syscalls) - window_size + 1, window_size // 2):
-                window = syscalls[i:i + window_size]
-                window_counter = Counter(window)
-                window_probs = np.array(list(window_counter.values())) / len(window)
-                window_entropies.append(entropy(window_probs, base=2))
+            # 确保窗口步长至少为1，避免因窗口数不足导致循环无效
+            step_size = max(1, window_size // 2)
+            
+            # 确保有足够的窗口进行循环
+            n_windows = len(syscalls) - window_size + 1
+            if n_windows > 0:
+                for i in range(0, n_windows, step_size):
+                    window = syscalls[i:i + window_size]
+                    window_counter = Counter(window)
+                    window_unique = len(window_counter)
+                    
+                    # 处理窗口内的边界情况
+                    if window_unique > 1:
+                        window_probs = np.array(list(window_counter.values())) / len(window)
+                        window_entropies.append(entropy(window_probs, base=2))
+                    elif window_unique == 1:
+                        # 窗口内只有一种系统调用，熵为0
+                        window_entropies.append(0.0)
             
             if len(window_entropies) > 1:
                 features['entropy_window_mean'] = np.mean(window_entropies)
@@ -161,7 +182,8 @@ class FeatureExtractor:
             if source_count > 0:
                 transition_probs[(source, target)] = count / source_count
         
-        # 转移概率统计
+        # 提取转移概率前先统计概率列表长度，为空时直接跳过相关特征计算
+        prob_values = np.array([])
         if len(transition_probs) > 0:
             prob_values = np.array(list(transition_probs.values()))
             
@@ -204,47 +226,82 @@ class FeatureExtractor:
             return {}
         
         features = {}
+        n = len(time_intervals)
         
-        if len(time_intervals) == 0 or np.all(time_intervals == 0):
+        # 时间间隔全为零时，填充默认统计值而非返回空字典
+        if n == 0:
+            # 空序列，填充默认值
+            features['time_mean'] = 0.0
+            features['time_std'] = 0.0
+            features['time_max'] = 0.0
+            features['time_min'] = 0.0
+            features['time_median'] = 0.0
+            features['time_sum'] = 0.0
+            features['time_cv'] = 0.0
+            features['time_q25'] = 0.0
+            features['time_q75'] = 0.0
+            features['time_iqr'] = 0.0
+            features['time_zero_ratio'] = 0.0
             return features
         
+        all_zero = np.all(time_intervals == 0)
+        
         # 基本统计特征
-        features['time_mean'] = np.mean(time_intervals)
-        features['time_std'] = np.std(time_intervals)
-        features['time_max'] = np.max(time_intervals)
-        features['time_min'] = np.min(time_intervals)
-        features['time_median'] = np.median(time_intervals)
-        features['time_sum'] = np.sum(time_intervals)
+        if all_zero:
+            # 全为零，填充默认值
+            features['time_mean'] = 0.0
+            features['time_std'] = 0.0
+            features['time_max'] = 0.0
+            features['time_min'] = 0.0
+            features['time_median'] = 0.0
+            features['time_sum'] = 0.0
+        else:
+            features['time_mean'] = np.mean(time_intervals)
+            features['time_std'] = np.std(time_intervals)
+            features['time_max'] = np.max(time_intervals)
+            features['time_min'] = np.min(time_intervals)
+            features['time_median'] = np.median(time_intervals)
+            features['time_sum'] = np.sum(time_intervals)
         
         # 变异系数
-        if np.mean(time_intervals) > 0:
+        if not all_zero and np.mean(time_intervals) > 0:
             features['time_cv'] = np.std(time_intervals) / np.mean(time_intervals)
         else:
             features['time_cv'] = 0.0
         
         # 百分位数
-        features['time_q25'] = np.percentile(time_intervals, 25)
-        features['time_q75'] = np.percentile(time_intervals, 75)
-        features['time_iqr'] = features['time_q75'] - features['time_q25']
+        if all_zero:
+            features['time_q25'] = 0.0
+            features['time_q75'] = 0.0
+            features['time_iqr'] = 0.0
+        else:
+            features['time_q25'] = np.percentile(time_intervals, 25)
+            features['time_q75'] = np.percentile(time_intervals, 75)
+            features['time_iqr'] = features['time_q75'] - features['time_q25']
         
         # 时间间隔变化率
-        if len(time_intervals) >= 2:
-            changes = np.diff(time_intervals)
-            features['time_change_mean'] = np.mean(changes)
-            features['time_change_std'] = np.std(changes)
-            features['time_change_max_abs'] = np.max(np.abs(changes))
-            
-            # 异常时间间隔数量（超过平均值±2倍标准差）
-            mean_val = np.mean(time_intervals)
-            std_val = np.std(time_intervals)
-            if std_val > 0:
-                abnormal_count = sum(1 for t in time_intervals 
-                                     if t > mean_val + 2 * std_val or t < mean_val - 2 * std_val)
-                features['time_abnormal_ratio'] = abnormal_count / len(time_intervals)
+        if n >= 2:
+            if all_zero:
+                features['time_change_mean'] = 0.0
+                features['time_change_std'] = 0.0
+                features['time_change_max_abs'] = 0.0
+            else:
+                changes = np.diff(time_intervals)
+                features['time_change_mean'] = np.mean(changes)
+                features['time_change_std'] = np.std(changes)
+                features['time_change_max_abs'] = np.max(np.abs(changes))
+                
+                # 异常时间间隔数量（超过平均值±2倍标准差）
+                mean_val = np.mean(time_intervals)
+                std_val = np.std(time_intervals)
+                if std_val > 0:
+                    abnormal_count = sum(1 for t in time_intervals 
+                                         if t > mean_val + 2 * std_val or t < mean_val - 2 * std_val)
+                    features['time_abnormal_ratio'] = abnormal_count / n
         
         # 零时间间隔比例（连续系统调用）
         zero_count = sum(1 for t in time_intervals if t == 0)
-        features['time_zero_ratio'] = zero_count / len(time_intervals)
+        features['time_zero_ratio'] = zero_count / n
         
         return features
     
