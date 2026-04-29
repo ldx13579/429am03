@@ -249,11 +249,29 @@ class IncrementalDetector:
         """
         # 检查候选集大小限制
         if len(self.candidate_features) >= self.max_candidate_size:
-            # 移除最早的样本（FIFO）
-            self.candidate_features.pop(0)
-            self.candidate_samples.pop(0)
-            self.candidate_scores.pop(0)
-            self.candidate_timestamps.pop(0)
+            # 优先移除置信度最低的样本（而非简单FIFO）
+            # 得分越低，置信度越低（因为score越大越异常）
+            # 同时考虑时间：如果得分接近，优先移除时间最久的
+            
+            # 找到要移除的索引
+            # 排序策略：首先按score升序（低得分在前），然后按timestamp升序（早的在前）
+            indices_with_priority = sorted(
+                range(len(self.candidate_features)),
+                key=lambda i: (self.candidate_scores[i], self.candidate_timestamps[i])
+            )
+            
+            # 移除优先级最低的（得分最低/时间最久）
+            remove_idx = indices_with_priority[0]
+            
+            removed_score = self.candidate_scores[remove_idx]
+            removed_age = time.time() - self.candidate_timestamps[remove_idx]
+            
+            self.candidate_features.pop(remove_idx)
+            self.candidate_samples.pop(remove_idx)
+            self.candidate_scores.pop(remove_idx)
+            self.candidate_timestamps.pop(remove_idx)
+            
+            logger.debug(f"候选集已满，移除优先级最低的样本 (score={removed_score:.4f}, age={removed_age:.1f}s)")
         
         self.candidate_features.append(feature_vector.copy())
         self.candidate_samples.append(sample if sample else {})
@@ -331,11 +349,38 @@ class IncrementalDetector:
             
             logger.info(f"离线聚类完成: {result['n_clusters']} 个簇, {result['n_noise']} 个噪声点")
             
-            # 清空候选集（保留噪声点？或者全部清空？）
-            # 这里选择保留噪声点，因为它们可能是新的异常模式
-            # 实际上，应该根据业务需求决定
-            # 简化起见，这里清空候选集
-            self._clear_candidates()
+            # 只移除被聚类为簇的样本，保留噪声点继续累积
+            # 噪声点可能是新的异常模式，不应该被过早清除
+            labels = cluster_info.get('labels', [])
+            
+            if labels:
+                # 找出簇内样本（label != -1）的索引
+                # 这些样本被确认为已知模式，可以移除
+                cluster_indices = [i for i, label in enumerate(labels) if label != -1]
+                
+                # 找出噪声点（label == -1）的索引
+                # 这些样本保留在候选集中继续参与后续累积
+                noise_indices = [i for i, label in enumerate(labels) if label == -1]
+                
+                if len(noise_indices) > 0:
+                    logger.info(f"保留 {len(noise_indices)} 个噪声点继续参与后续候选累积")
+                    
+                    # 只保留噪声点
+                    new_features = [self.candidate_features[i] for i in noise_indices]
+                    new_samples = [self.candidate_samples[i] for i in noise_indices]
+                    new_scores = [self.candidate_scores[i] for i in noise_indices]
+                    new_timestamps = [self.candidate_timestamps[i] for i in noise_indices]
+                    
+                    self.candidate_features = new_features
+                    self.candidate_samples = new_samples
+                    self.candidate_scores = new_scores
+                    self.candidate_timestamps = new_timestamps
+                else:
+                    # 没有噪声点，清空候选集
+                    self._clear_candidates()
+            else:
+                # 无法获取标签，清空候选集
+                self._clear_candidates()
             
             return result
             

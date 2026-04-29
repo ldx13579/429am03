@@ -222,6 +222,9 @@ class AnomalyExplainer:
         self.history_window = self.exp_config.get('history_window', 50)
         self.min_chain_length = self.exp_config.get('min_chain_length', 2)
         
+        # EWMA 平滑因子（越小表示历史记忆越强）
+        self.ewma_alpha = self.exp_config.get('ewma_alpha', 0.05)
+        
         # 特征重要性权重
         self.feature_weights = self.exp_config.get('feature_weights', {
             'entropy_shannon': 1.5,
@@ -240,6 +243,14 @@ class AnomalyExplainer:
         
         # 基线统计（均值和标准差）
         self.baseline_stats: Dict[str, Tuple[float, float]] = {}
+        
+        # EWMA 状态（用于跟踪渐进变化的均值和方差）
+        self.ewma_state: Dict[str, Dict[str, float]] = defaultdict(
+            lambda: {'mean': 0.0, 'var': 0.0, 'count': 0}
+        )
+        
+        # 是否已初始化 EWMA
+        self.ewma_initialized: Dict[str, bool] = defaultdict(bool)
         
         # 已处理的样本数
         self.samples_processed = 0
@@ -278,13 +289,22 @@ class AnomalyExplainer:
             mean = np.mean(column)
             std = np.std(column)
             self.baseline_stats[name] = (mean, std)
+            
+            # 初始化 EWMA 状态
+            if len(column) > 0:
+                self.ewma_state[name] = {
+                    'mean': mean,
+                    'var': std ** 2 if std > 0 else 1e-8,
+                    'count': len(column)
+                }
+                self.ewma_initialized[name] = True
         
         self.samples_processed += len(features)
-        logger.info(f"基线统计更新完成，{len(feature_names)} 个特征")
+        logger.info(f"基线统计更新完成，{len(feature_names)} 个特征，EWMA已初始化")
     
     def update_online(self, feature_vector: np.ndarray, feature_names: List[str]):
         """
-        在线更新历史数据
+        在线更新历史数据（使用EWMA跟踪渐进变化）
         
         参数:
             feature_vector: 单个特征向量
@@ -295,12 +315,45 @@ class AnomalyExplainer:
                 val = feature_vector[i]
                 self.feature_history[name].append(val)
                 
-                # 定期重新计算基线统计
-                if len(self.feature_history[name]) >= 10:
-                    history_array = np.array(self.feature_history[name])
-                    mean = np.mean(history_array)
-                    std = np.std(history_array)
-                    self.baseline_stats[name] = (mean, std)
+                # 使用 EWMA 更新基线统计，使其能跟随数据的渐进变化
+                if self.ewma_initialized[name]:
+                    # 获取当前 EWMA 状态
+                    state = self.ewma_state[name]
+                    old_mean = state['mean']
+                    old_var = state['var']
+                    
+                    # 计算新均值（EWMA）
+                    alpha = self.ewma_alpha
+                    new_mean = alpha * val + (1 - alpha) * old_mean
+                    
+                    # 计算新方差（增量式 EWMA）
+                    # 使用 Welford 算法的指数加权版本
+                    delta = val - old_mean
+                    new_var = (1 - alpha) * (old_var + alpha * delta * delta)
+                    
+                    # 更新 EWMA 状态
+                    state['mean'] = new_mean
+                    state['var'] = new_var
+                    state['count'] += 1
+                    
+                    # 更新基线统计（使用 EWMA 的结果）
+                    new_std = np.sqrt(max(new_var, 1e-8))
+                    self.baseline_stats[name] = (new_mean, new_std)
+                else:
+                    # EWMA 未初始化，使用滑动窗口统计作为初始值
+                    if len(self.feature_history[name]) >= 10:
+                        history_array = np.array(self.feature_history[name])
+                        mean = np.mean(history_array)
+                        std = np.std(history_array)
+                        self.baseline_stats[name] = (mean, std)
+                        
+                        # 初始化 EWMA
+                        self.ewma_state[name] = {
+                            'mean': mean,
+                            'var': std ** 2 if std > 0 else 1e-8,
+                            'count': len(history_array)
+                        }
+                        self.ewma_initialized[name] = True
         
         self.samples_processed += 1
     
@@ -380,12 +433,14 @@ class AnomalyExplainer:
     def detect_patterns(self, changes: List[FeatureChange]) -> List[Tuple[str, float, List[FeatureChange]]]:
         """
         检测预定义的特征模式
+        分数进行归一化处理，使不同模式间的得分具有可比性
         
         参数:
             changes: 特征变化列表
             
         返回:
             (模式名称, 匹配分数, 匹配的特征变化)列表
+            分数范围: [0, 1]，已归一化
         """
         if not changes:
             return []
@@ -411,34 +466,64 @@ class AnomalyExplainer:
             
             # 计算匹配分数
             matched_features = []
-            score = 0.0
+            raw_score = 0.0
+            max_possible_score = 0.0  # 用于归一化
             
             for feat_name in pattern_features:
                 # 检查是否有变化
                 translated_name = self.FEATURE_NAMES.get(feat_name, feat_name)
                 
+                found_match = False
+                matched_change = None
+                
                 if feat_name in change_map:
-                    matched_features.append(change_map[feat_name])
-                    score += change_map[feat_name].weighted_score
+                    matched_change = change_map[feat_name]
+                    found_match = True
                 elif translated_name in change_map:
-                    matched_features.append(change_map[translated_name])
-                    score += change_map[translated_name].weighted_score
+                    matched_change = change_map[translated_name]
+                    found_match = True
+                
+                if found_match and matched_change:
+                    matched_features.append(matched_change)
+                    raw_score += matched_change.weighted_score
+                    # 理论最大分数：假设每个特征的 weighted_score 最大为 3.0（z_score=3）
+                    max_possible_score += 3.0 * matched_change.importance_weight
+                else:
+                    # 即使没有匹配，也计算理论最大值
+                    # 使用默认权重 1.0
+                    max_possible_score += 3.0 * 1.0
                 
                 # 检查指示符方向
                 if feat_name in indicators:
                     expected_direction = indicators[feat_name]
                     
-                    if feat_name in change_map:
-                        change = change_map[feat_name]
+                    if found_match and matched_change:
                         if expected_direction == 'change':
                             # 任何变化都算
-                            score += 0.5
-                        elif change.direction == expected_direction:
+                            raw_score += 0.5
+                            max_possible_score += 1.0
+                        elif matched_change.direction == expected_direction:
                             # 方向匹配
-                            score += 1.0
+                            raw_score += 1.0
+                            max_possible_score += 1.0
+                        else:
+                            # 方向不匹配，但仍计入最大值
+                            max_possible_score += 1.0
+                    else:
+                        # 即使没有匹配，也计入指示符的最大可能分数
+                        max_possible_score += 1.0
             
             if matched_features:
-                matches.append((pattern_name, score, matched_features))
+                # 分数归一化：将原始分数转换为 [0, 1] 范围
+                if max_possible_score > 0:
+                    normalized_score = raw_score / max_possible_score
+                else:
+                    normalized_score = 0.0
+                
+                # 确保在 [0, 1] 范围内
+                normalized_score = max(0.0, min(1.0, normalized_score))
+                
+                matches.append((pattern_name, normalized_score, matched_features))
         
         # 按分数排序
         matches.sort(key=lambda x: x[1], reverse=True)
