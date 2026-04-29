@@ -1,0 +1,226 @@
+# 孤立森林-DBSCAN串联异常检测系统配置
+# 支持增量式两级检测（随机哈希森林 + HDBSCAN）
+
+# 数据处理配置
+data:
+  # 系统调用序列文件路径
+  input_path: "data/raw/"
+  # 处理后的数据保存路径
+  output_path: "data/processed/"
+  # 序列长度
+  sequence_length: 100
+  # 窗口大小（用于滑动窗口提取特征）
+  window_size: 10
+  # 步长
+  step_size: 5
+
+# 特征提取配置
+features:
+  # 是否启用频率特征
+  frequency: true
+  # 是否启用熵特征
+  entropy: true
+  # 是否启用转移概率特征
+  transition_probability: true
+  # 是否启用时间间隔特征
+  time_interval: true
+  # 归一化方法：minmax, standard
+  normalization: "standard"
+
+# 孤立森林配置（原方案）
+isolation_forest:
+  # 树的数量
+  n_estimators: 100
+  # 最大样本数
+  max_samples: 256
+  # 污染比例（异常点比例）
+  contamination: 0.05
+  # 最大特征数
+  max_features: 1.0
+  #  Bootstrap采样
+  bootstrap: false
+  # 随机种子
+  random_state: 42
+
+# 随机哈希森林配置（在线检测）
+random_hash_forest:
+  # 树的数量
+  n_trees: 64
+  # 每棵树的最大深度
+  max_depth: 12
+  # 哈希函数数量
+  n_hash_functions: 3
+  # 初始异常阈值（相对深度）
+  initial_threshold: 0.75
+  # 在线更新窗口大小
+  update_window: 100
+  # 衰减因子（用于历史得分）
+  decay_factor: 0.95
+  # 随机种子
+  random_state: 42
+
+# DBSCAN配置（原方案）
+dbscan:
+  # 邻域半径
+  eps: 0.5
+  # 核心点所需的最小样本数
+  min_samples: 5
+  # 距离度量
+  metric: "euclidean"
+  # 算法：auto, ball_tree, kd_tree, brute
+  algorithm: "auto"
+  # 叶大小
+  leaf_size: 30
+
+# HDBSCAN配置（自适应聚类）
+hdbscan:
+  # 核心点所需的最小样本数
+  min_samples: 5
+  # 最小簇大小
+  min_cluster_size: 3
+  # 距离度量
+  metric: "euclidean"
+  # 聚类选择方法：eom, leaf
+  cluster_selection_method: "eom"
+  # 是否允许单样本簇
+  allow_single_cluster: false
+  # 输出概率
+  prediction_data: true
+
+# 自适应阈值配置
+adaptive_threshold:
+  # 是否启用自适应阈值
+  enabled: true
+  # 初始阈值倍数（相对于平均得分的标准差）
+  initial_threshold_multiplier: 2.0
+  # 更新窗口大小
+  update_window_size: 100
+  # 学习率
+  learning_rate: 0.01
+  # 最小阈值
+  min_threshold: 0.1
+  # 最大阈值
+  max_threshold: 0.9
+
+# 异常解释模块配置
+anomaly_explanation:
+  # 是否启用异常解释
+  enabled: true
+  # 关键特征数量
+  top_k_features: 3
+  # 特征变化阈值（相对于历史均值的标准差倍数）
+  change_threshold: 2.0
+  # 历史窗口大小
+  history_window: 50
+  # 特征链最小长度
+  min_chain_length: 2
+  # 特征重要性权重
+  feature_weights:
+    entropy_shannon: 1.5
+    entropy_window_variation: 1.3
+    time_change_max_abs: 1.2
+    freq_diversity_ratio: 1.1
+    trans_rare_ratio: 1.0
+    time_abnormal_ratio: 1.1
+    time_std: 1.0
+
+# kNN配置
+knn:
+  # 邻居数量
+  n_neighbors: 5
+  # 距离度量
+  metric: "euclidean"
+  # 算法：auto, ball_tree, kd_tree, brute
+  algorithm: "auto"
+
+# 单类SVM配置
+one_class_svm:
+  # 核函数
+  kernel: "rbf"
+  # 核系数
+  gamma: "scale"
+  # 错误惩罚参数
+  nu: 0.05
+  # 训练数据比例
+  train_size: 0.8
+
+# 增量式检测配置
+incremental_detection:
+  # 是否启用增量模式
+  enabled: true
+  # 在线批次大小
+  batch_size: 50
+  # 候选集最大大小
+  max_candidate_size: 1000
+  # 离线触发条件（候选集大小或时间间隔）
+  offline_trigger:
+    # 候选集大小阈值
+    candidate_threshold: 200
+    # 时间间隔（秒），0表示不使用时间触发
+    time_interval: 0
+  # 在线检测置信度阈值
+  online_confidence_threshold: 0.6
+
+# 评估配置
+evaluation:
+  # 测试数据比例
+  test_size: 0.2
+  # 交叉验证折数
+  cv_folds: 5
+  # 随机种子
+  random_state: 42
+  # 攻击场景配置
+  attack_scenarios:
+    # 场景1: 注入罕见系统调用
+    rare_syscall_injection:
+      name: "罕见系统调用注入"
+      anomaly_ratio: 0.1
+      # 特征权重（用于评估时的影响分析）
+      feature_impact:
+        freq_diversity_ratio: 2.0
+        entropy_shannon: 1.5
+    # 场景2: 时间间隔异常
+    time_interval_anomaly:
+      name: "时间间隔异常"
+      anomaly_ratio: 0.15
+      feature_impact:
+        time_std: 2.0
+        time_change_max_abs: 1.8
+        time_abnormal_ratio: 1.5
+    # 场景3: 转移模式异常
+    transition_pattern_anomaly:
+      name: "转移模式异常"
+      anomaly_ratio: 0.12
+      feature_impact:
+        trans_rare_ratio: 2.0
+        trans_diversity_ratio: 1.5
+        entropy_window_variation: 1.3
+    # 场景4: 混合攻击
+    mixed_attack:
+      name: "混合攻击"
+      anomaly_ratio: 0.2
+      feature_impact:
+        entropy_shannon: 1.8
+        time_std: 1.6
+        freq_diversity_ratio: 1.4
+        trans_rare_ratio: 1.2
+
+# 可视化配置
+visualization:
+  # 是否启用可视化
+  enabled: true
+  # 图表保存路径
+  output_path: "results/visualizations/"
+  # 图表格式
+  format: "png"
+  # DPI
+  dpi: 300
+
+# 日志配置
+logging:
+  # 日志级别
+  level: "INFO"
+  # 日志格式
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  # 日志文件路径
+  file_path: "logs/app.log"
